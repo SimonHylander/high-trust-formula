@@ -1,92 +1,77 @@
-# High trust formula
+# How to create a high trust environment for software engineering
 
-This repo expands how we verify software, so that people and agents can change code and trust the result. Each change earns that trust through evidence from six layers:
+In a high trust environment, you merge a change because evidence shows that it works. Evidence matters even more when agents write code, because they can produce changes faster than people can review them.
 
-1. [Static analysis](#1-static-analysis) checks the code without running it.
-2. [Testing](#2-testing) runs the code on chosen and generated inputs.
-3. [Formal methods](#3-formal-methods) prove properties for every input or state in scope.
-4. [Runtime verification](#4-runtime-verification) checks what the running system does.
-5. [The feedback loop](#5-the-feedback-loop) makes layers 1 to 4 fast and repeatable enough for agents to use.
-6. [Agent judgement](#6-agent-judgement) covers what the other layers cannot express as a check.
+This guide suggests ways to collect that evidence, grouped into six layers. You do not need all of them. Start with strict types, a few integration tests, and a CI gate. When a bug gets through, add the cheapest check that would have caught it.
 
-**Status:** this README is the plan. The repo contains no checks yet.
+1. [Catch mistakes before the code runs](#1-catch-mistakes-before-the-code-runs)
+2. [Test behavior, then test the tests](#2-test-behavior-then-test-the-tests)
+3. [Prove the parts that must not fail](#3-prove-the-parts-that-must-not-fail)
+4. [Check what the running system does](#4-check-what-the-running-system-does)
+5. [Give agents a fast feedback loop](#5-give-agents-a-fast-feedback-loop)
+6. [Save judgement for what checks cannot decide](#6-save-judgement-for-what-checks-cannot-decide)
 
-## 1. Static analysis
+## 1. Catch mistakes before the code runs
 
-| Check | What it catches |
-| --- | --- |
-| Type checking | Values used in ways their types do not allow |
-| Custom lint rules | Mistakes and banned patterns specific to this codebase |
-| Formatters | Style differences that add noise to a diff |
-| Architecture and import-boundary checks | Imports that cross a module boundary |
-| Dependency rules | Packages that are banned, undeclared, or used in the wrong place |
-| Detection of dead code and unused exports | Code that nothing uses |
+Static analysis costs the least per mistake caught, so put as many of your rules here as you can.
 
-## 2. Testing
+- **Turn on strict type checking.** Model your data so that an invalid state does not compile.
+- **Write custom lint rules.** If you leave the same review comment twice, turn it into a rule.
+- **Let a formatter decide style.** Reviewers can then spend their time on behavior.
+- **Check architecture and import boundaries.** A diagram cannot stop one module from importing another module's internals, but a failed build can.
+- **Set dependency rules.** State which packages are allowed and which parts of the codebase can use them.
+- **Detect dead code and unused exports.** Delete what the tool finds, because agents copy old patterns even from code that nothing uses.
 
-We favor integration and end-to-end tests, and write fewer unit tests.
+## 2. Test behavior, then test the tests
 
-| Technique | What it does |
-| --- | --- |
-| Integration tests | Run several real modules together |
-| End-to-end tests | Run a whole user flow through the complete system |
-| Snapshot, expect, and golden tests | Compare the output with a reviewed, committed copy |
-| Property-based testing | Generates inputs and checks that a stated rule holds for each one |
-| Fuzzing | Sends malformed and unexpected inputs to find crashes and hangs |
-| Model-based testing | Runs random sequences of operations against the system and a simple model, then compares them |
-| Differential testing | Gives the same input to two implementations and compares the results |
-| Mutation testing | Adds bugs to the code on purpose and reports the ones that no test catches |
+Prefer integration and end-to-end tests to unit tests. A unit test that mocks its neighbors still passes after the real modules stop working together.
 
-Mutation testing measures the tests themselves. A mutant that survives shows behavior that the tests do not check.
+- **Write integration tests for most behavior.** Run the real modules together, and replace only the systems that you do not control.
+- **Write end-to-end tests for the flows you cannot afford to break.** Keep the set small, because these tests are the slowest to run and to debug.
+- **Use snapshot, expect, and golden tests for large outputs.** Read each snapshot diff before you accept it. An unread update approves the bug.
+- **Use property-based testing when you can state a rule.** One example is that a decoded value always equals the value you encoded.
+- **Fuzz the code that accepts untrusted input.** Parsers and public endpoints are good places to start.
+- **Use model-based testing for stateful code.** Run random sequences of operations against both the system and a simple model, then compare the results.
+- **Use differential testing for rewrites.** Send the same input to the old and new implementations, and investigate every difference.
+- **Use mutation testing to check the tests.** It adds bugs to your code on purpose. If no test fails, you have found a gap.
 
-## 3. Formal methods
+## 3. Prove the parts that must not fail
 
-A test covers the inputs it runs. A proof covers every input that its assumptions allow.
+A test covers the inputs that it runs, while a proof covers every input that its assumptions allow. Proofs take more effort, so keep them for code where one missed case is expensive, such as concurrency, permissions, and money.
 
-| Method | What it establishes |
-| --- | --- |
-| Model checking with TLA+ | A design holds its invariants in every reachable state of a bounded model |
-| Proof assistants such as Lean and Coq | A theorem about an algorithm or program is true, with each proof step checked by machine |
-| SMT solvers such as Z3 | A set of constraints has a solution, or has none |
-| Design by contract | Each function states its preconditions, postconditions, and invariants |
+- **Model concurrent and distributed designs in TLA+.** Do it before you write the code. The model checker explores every state of a bounded model, but it does not prove that your code matches the design.
+- **Use a proof assistant such as Lean or Coq for critical algorithms.** This is the most expensive suggestion in the guide, so use it last.
+- **Use an SMT solver such as Z3 for rules and constraints.** Ask it for an input that breaks your rule. It returns a counterexample, shows that none exists, or reports that it cannot decide.
+- **Design by contract.** Write the preconditions, postconditions, and invariants next to the function. A static verifier can prove them. Without one, they still work as runtime assertions.
 
-Two limits apply:
+## 4. Check what the running system does
 
-- A TLA+ model describes the design. It does not prove that the code matches the design.
-- A contract is a proof only when a verifier checks it statically. Otherwise, it is a runtime assertion.
+Production contains inputs, timing, and failures that you did not plan for. Detect them early, and limit how many users they reach.
 
-## 4. Runtime verification
+- **Assert your invariants in the code.** Report a state that must never occur at the point where it occurs, before it corrupts other data.
+- **Use runtime verification for rules that span several events.** For example, check traces for a refund that has no earlier payment.
+- **Use deterministic simulation testing for distributed systems.** Simulate time, the network, and faults from a seed, so that you can replay any failure. FoundationDB and Antithesis use this technique to find bugs before production.
+- **Add observability and tracing as you build a feature.** You want to answer "what happened to this request?" without a new deploy.
+- **Put risky changes behind feature flags.** You can then turn a change off without a rollback. Remove the flag when the rollout ends.
+- **Use canary releases.** Send a small share of traffic to the new version, and stop the rollout if its error rate rises.
 
-| Technique | What it does |
-| --- | --- |
-| Runtime verification | Checks a live execution, or its trace, against a specification |
-| Assertions and invariants | Stop or report when the program reaches a state that must never occur |
-| Deterministic simulation testing | Runs the system with simulated time, network, and faults, so that a seed replays any failure |
-| Observability and tracing | Record what happened to a request across the system |
-| Feature flags | Turn a behavior on or off without a deploy |
-| Canary releases | Send a small share of traffic to a new version before the full rollout |
+## 5. Give agents a fast feedback loop
 
-Deterministic simulation testing runs before production. It belongs here because it exercises the whole running system under faults. FoundationDB and Antithesis both use this technique.
+An agent can correct its own work only when a check is fast, gives the same answer each time, and is safe to run.
 
-## 5. The feedback loop
+- **Block merges with CI gates.** People and agents both learn to ignore a check that only warns.
+- **Make builds hermetic and reproducible.** The same commit then gives the same result on a laptop, in CI, and in an agent's sandbox.
+- **Run agents in sandboxed environments.** Keep production access and secrets out, so that a mistake stays inside the sandbox.
+- **Keep the test loop fast.** Give agents one command that runs only the checks a change affects, and run the full set in CI.
+- **Write evals for agent work.** Run them when you change a prompt, a skill, or a model, so that you can see whether the results improved.
 
-An agent can act on a check only if the check is fast, repeatable, and safe to run.
+## 6. Save judgement for what checks cannot decide
 
-| Part | What it gives an agent |
-| --- | --- |
-| CI gates | A failed check that blocks the merge |
-| Hermetic and reproducible builds | The same result from the same commit on every machine |
-| Sandboxed environments | A place to run code without access to production or secrets |
-| Fast test loops | A result soon enough to guide the next edit |
-| Evals | A score that shows whether a change to a prompt, skill, or model improved the agent's work |
+No check can tell you whether a feature is worth its complexity. Use agent judgement for that kind of question, and give it good instructions.
 
-## 6. Agent judgement
+- **Keep rules short.** Include only what applies to every task. If a lint rule can enforce it, move it there.
+- **Write skills for repeated tasks.** Put the steps, the commands, and the proof of completion in one place.
+- **State the goal, the scope, and the required evidence in each prompt.** An agent that knows how you will verify the work can verify it first.
+- **Use code review for intent, design, and risk.** Ask a reviewer, human or agent, who did not write the change.
 
-| Part | What it does |
-| --- | --- |
-| Rules | State the constraints that apply to every task |
-| Skills | Give the steps for a specific kind of task |
-| Prompts | State the goal, the scope, and the evidence that a task needs |
-| Code review | Judges the intent, the design, and the risks of a change |
-
-Judgement can miss the same problem twice. When a review finds a mistake that a machine can detect, add a check for it to layers 1 to 4.
+When a review finds a mistake that a machine can detect, add a check for it in layers 1 to 4. The next review can then skip that mistake.
